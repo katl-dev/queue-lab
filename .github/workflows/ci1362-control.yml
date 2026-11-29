@@ -1,0 +1,62 @@
+name: ci1362-control
+run-name: ci1362-control ${{ github.event.action }} #${{ github.event.pull_request.number }} tested-base=${{ github.base_ref }}
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+jobs:
+  gate:
+    name: ci1362 old gate (control)
+    runs-on: ubuntu-24.04
+    # The permissions of the Plan job in katl-dev/katl.
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Payload and live context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          GITHUB_BASE: ${{ github.base_ref }}
+          PAYLOAD_PR_BASE: ${{ github.event.pull_request.base.ref }}
+          PAYLOAD_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PAYLOAD_STACK: ${{ toJSON(github.event.pull_request.stack) }}
+        run: |
+          echo "github.base_ref=$GITHUB_BASE"
+          echo "event.pull_request.base.ref=$PAYLOAD_PR_BASE"
+          echo "event.pull_request.base.sha=$PAYLOAD_PR_BASE_SHA"
+          echo "event.pull_request.stack=$(jq -c . <<< "$PAYLOAD_STACK")"
+          echo "live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '{base: .base.ref, stack: .stack}')"
+          echo "checkout: $(git log -1 --format='%H parents %P: %s' HEAD)"
+      # Read the labels and base now rather than from the event payload, which a
+      # rerun repeats unchanged. A run whose payload base is stale fails below
+      # rather than plan for a base it did not test.
+      - name: Read pull request state
+        timeout-minutes: 2
+        id: pr
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels,baseRefName --jq '
+            "vmtest=\(any(.labels[]; .name == "vmtest"))\nbase=\(.baseRefName)"' >> "$GITHUB_OUTPUT"
+      # A rerun replays the payload and its merge commit, which was made with the
+      # base at the time. If the pull request has been retargeted since, this run
+      # tested the wrong base and must not pass for the new one.
+      - name: Require the tested base
+        timeout-minutes: 2
+        if: github.event_name == 'pull_request'
+        env:
+          TESTED_BASE: ${{ github.base_ref }}
+          LIVE_BASE: ${{ steps.pr.outputs.base }}
+        run: |
+          if [[ "$TESTED_BASE" != "$LIVE_BASE" ]]; then
+            echo "::error::This run tested $TESTED_BASE but the pull request now targets $LIVE_BASE; close and reopen the pull request, or push a commit, to run CI against the new base."
+            exit 1
+          fi
