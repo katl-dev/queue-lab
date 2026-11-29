@@ -1,0 +1,18 @@
+name: CI
+on:
+  pull_request:
+  merge_group:
+jobs:
+  CI:
+    name: CI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sleep and check
+        run: |
+          SLEEP=180
+          if [ -f ci-sleep ]; then SLEEP=$(tr -d '[:space:]' < ci-sleep); fi
+          echo "sleeping ${SLEEP}s at $(date -u +%FT%TZ)"
+          sleep "$SLEEP"
+          if [ -e FAIL ]; then echo "FAIL file present"; exit 1; fi
+          echo "done at $(date -u +%FT%TZ)"
