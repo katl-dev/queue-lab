@@ -2,17 +2,31 @@ name: CI
 on:
   pull_request:
   merge_group:
+permissions:
+  contents: read
+  pull-requests: read
 jobs:
   CI:
     name: CI
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - name: Sleep and check
         run: |
           SLEEP=180
           if [ -f ci-sleep ]; then SLEEP=$(tr -d '[:space:]' < ci-sleep); fi
-          echo "sleeping ${SLEEP}s at $(date -u +%FT%TZ)"
+          # A branch name suffix -s<seconds> overrides the sleep for the PR at the tip of a merge group.
+          BR="${{ github.head_ref }}"
+          if [ "${{ github.event_name }}" = merge_group ]; then
+            N=$(echo "${{ github.event.merge_group.head_ref }}" | sed -n 's|.*/pr-\([0-9]*\)-.*|\1|p')
+            BR=$(gh api "repos/$GH_REPO/pulls/$N" --jq .head.ref)
+          fi
+          O=$(echo "$BR" | sed -n 's|.*-s\([0-9][0-9]*\)$|\1|p')
+          if [ -n "$O" ]; then SLEEP=$O; fi
+          echo "event=${{ github.event_name }} branch=$BR sleeping ${SLEEP}s at $(date -u +%FT%TZ)"
           sleep "$SLEEP"
           if [ -e FAIL ]; then echo "FAIL file present"; exit 1; fi
           echo "done at $(date -u +%FT%TZ)"
