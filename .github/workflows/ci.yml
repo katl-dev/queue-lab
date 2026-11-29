@@ -28,5 +28,5 @@ jobs:
           if [ -n "$O" ]; then SLEEP=$O; fi
           echo "event=${{ github.event_name }} branch=$BR sleeping ${SLEEP}s at $(date -u +%FT%TZ)"
           sleep "$SLEEP"
-          if [ -e FAIL ]; then echo "FAIL file present"; exit 1; fi
+          if [ -e FAIL ] && [ "${{ github.event_name }}" = merge_group ]; then echo "FAIL file present"; exit 1; fi
           echo "done at $(date -u +%FT%TZ)"
