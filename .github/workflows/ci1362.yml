@@ -1,0 +1,102 @@
+name: ci1362
+run-name: ci1362 ${{ github.event.action }} #${{ github.event.pull_request.number }} tested-base=${{ github.base_ref }}
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+jobs:
+  gate:
+    name: ci1362 fixed gate
+    runs-on: ubuntu-24.04
+    # The permissions of the Plan job in katl-dev/katl.
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Payload and live context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          GITHUB_BASE: ${{ github.base_ref }}
+          PAYLOAD_PR_BASE: ${{ github.event.pull_request.base.ref }}
+          PAYLOAD_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PAYLOAD_STACK: ${{ toJSON(github.event.pull_request.stack) }}
+        run: |
+          echo "github.base_ref=$GITHUB_BASE"
+          echo "event.pull_request.base.ref=$PAYLOAD_PR_BASE"
+          echo "event.pull_request.base.sha=$PAYLOAD_PR_BASE_SHA"
+          echo "event.pull_request.stack=$(jq -c . <<< "$PAYLOAD_STACK")"
+          echo "live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '{base: .base.ref, stack: .stack}')"
+          echo "checkout: $(git log -1 --format='%H parents %P: %s' HEAD)"
+      # Read the labels and base now rather than from the event payload, which a
+      # rerun repeats unchanged. The base is the branch the pull request will merge
+      # into, as github.base_ref names it: for a member of a native stack that is
+      # the stack's base, not the member's own base, the branch of the one below.
+      # A run whose payload base is stale fails below rather than plan for a base
+      # it did not test.
+      - name: Read pull request state
+        timeout-minutes: 2
+        id: pr
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '
+            "vmtest=\(any(.labels[]; .name == "vmtest"))",
+            "base=\(.stack.base.ref // .base.ref)",
+            "upper=\(.stack != null and .base.ref != .stack.base.ref)"' >> "$GITHUB_OUTPUT"
+      # A passing run must have tested the tree that lands. The merge queue retests
+      # main, but a release branch has no queue, so this run is its only gate: the
+      # checkout must be the head merged into a commit of the target, which the
+      # strict up-to-date rule then makes the head's own tree. The branch names
+      # alone do not show that, because a rerun, or a reopen after a base change,
+      # can check out a merge made on the earlier base. The checkout above fetches
+      # every branch.
+      - name: Require the tested base
+        timeout-minutes: 2
+        if: github.event_name == 'pull_request'
+        env:
+          TESTED_BASE: ${{ github.base_ref }}
+          LIVE_BASE: ${{ steps.pr.outputs.base }}
+          UPPER: ${{ steps.pr.outputs.upper }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          # A rebase that changes nothing leaves nothing to push, so force new commits.
+          advice="Rebase onto $LIVE_BASE with git rebase --force-rebase origin/$LIVE_BASE, then push with git push --force-with-lease."
+          if [[ "$TESTED_BASE" != "$LIVE_BASE" ]]; then
+            fail "This run tested $TESTED_BASE but the pull request now merges into $LIVE_BASE. $advice"
+          fi
+          # Above the bottom of a stack the test merge is made on the member below,
+          # which only the merge queue's retest makes safe.
+          if [[ "$UPPER" == true ]]; then
+            [[ "$LIVE_BASE" == main ]] && exit 0
+            fail "Only stacks into main may have pull requests above the bottom; open this change directly against $LIVE_BASE."
+          fi
+          read -r _ merged_into merged extra <<< "$(git rev-list --parents -n 1 HEAD)"
+          if [[ "$merged" != "$HEAD_SHA" || -n "$extra" ]]; then
+            fail "This run did not check out a test merge of $HEAD_SHA. $advice"
+          fi
+          if ! git merge-base --is-ancestor "$merged_into" "refs/remotes/origin/$LIVE_BASE"; then
+            fail "This run tested a merge into $merged_into, which is not on $LIVE_BASE. $advice"
+          fi
+      - name: Check suffix and change range as the plan computes them
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ steps.pr.outputs.base }}
+          PAYLOAD_BASE: ${{ github.base_ref }}
+        run: |
+          release_base() { [[ "$1" == release/[0-9]* && "$1" != release/*/* ]]; }
+          check_suffix=
+          if release_base "${PAYLOAD_BASE:-}"; then check_suffix="(release)"; fi
+          full_plan=false
+          if release_base "${BASE_REF:-}"; then full_plan=true; fi
+          echo "check-suffix=$check_suffix full-plan=$full_plan base=$BASE_REF"
+          echo "range=$BASE_SHA..HEAD"
+          git diff --name-only --no-renames "$BASE_SHA" HEAD
