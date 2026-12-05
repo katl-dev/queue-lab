@@ -1,0 +1,56 @@
+# Experiment for katl-dev/katl#1494: can a hosted runner build a KatlOS image
+# with mkosi on the host, without a container runtime?
+name: Host mkosi
+on:
+  workflow_dispatch:
+  push:
+    branches: [host-mkosi]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.grant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        grant: [none, sysctl, unshare, unshare-python]
+    env:
+      KATL_REF: d46557fb1964c4bd792494fa1cf48276361e5dfb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+      - uses: actions/checkout@v4
+        with:
+          repository: katl-dev/katl
+          ref: ${{ env.KATL_REF }}
+          path: katl
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          enable_kvm: false
+          extra_nix_config: |
+            substituters = https://cache.nixos.org/
+      - name: Resolve the tool shell from katl's flake.lock
+        run: |
+          rev="$(jq -r .nodes.nixpkgs.locked.rev katl/flake.lock)"
+          n="github:NixOS/nixpkgs/$rev"
+          echo "TOOLS=$n#mkosi $n#go $n#jq $n#skopeo $n#umoci $n#util-linux $n#patch" >> "$GITHUB_ENV"
+      - name: Runner facts
+        run: nix shell $TOOLS -c lab/host-mkosi/run.sh facts
+      - name: Subordinate IDs
+        run: nix shell $TOOLS -c lab/host-mkosi/run.sh ids
+      - name: Tools tree
+        run: nix shell $TOOLS -c lab/host-mkosi/run.sh tools-tree
+      - name: Grant
+        run: nix shell $TOOLS -c lab/host-mkosi/run.sh grant ${{ matrix.grant }}
+      - name: Probe
+        run: nix shell $TOOLS -c lab/host-mkosi/run.sh probe
+      - name: Build the installer image
+        run: nix shell $TOOLS -c lab/host-mkosi/run.sh build
+      - name: Ownership
+        run: nix shell $TOOLS -c lab/host-mkosi/run.sh ownership
+      - name: Denials
+        if: always()
+        run: lab/host-mkosi/run.sh denials

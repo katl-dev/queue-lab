@@ -1,0 +1,34 @@
+--- scripts/mkosi	2026-12-05 10:17:04.139121015 +0000
++++ scripts/mkosi
+@@ -796,7 +796,6 @@
+ if [[ "$runtime" == direct ]]; then
+     if [[ -n "$installer_package_set" ]]; then
+         mkosi_installer_package_set="$repo_root/$installer_package_set"
+-        mkosi_env+=(--environment "KATL_INSTALLER_PACKAGE_SET=$mkosi_installer_package_set")
+         mkosi_env+=(--manifest-format json)
+     fi
+     if [[ "$emit_runtime_artifact" == 1 || "$emit_installer_iso" == 1 ]]; then
+@@ -809,6 +808,7 @@
+     direct_workspace="${KATL_MKOSI_WORKSPACE_DIR:-${TMPDIR:-/tmp}/katl-mkosi-workspace}"
+     mkdir -p "$direct_workspace"
+     direct_mkosi_storage_args=(
++        --output-directory "$build_dir"
+         --workspace-directory "$direct_workspace"
+         --cache-directory "$cache_dir"
+         --package-cache-directory "$package_cache_dir"
+@@ -817,13 +817,13 @@
+     export GOCACHE="${GOCACHE:-$go_build_cache}"
+     export GOMODCACHE="${GOMODCACHE:-$go_mod_cache}"
+     export MKOSI_DNF="${MKOSI_DNF:-dnf5}"
++    (cd "$repo_root" && go mod download) || exit 1
+     export TMPDIR="${TMPDIR:-/tmp}"
+     if [[ -n "$installer_package_set" ]]; then
+         rm -f "$repo_root/$installer_package_set"
+     fi
+-    extra_search_path="$(direct_tool_search_path)"
+     set +e
+-    mkosi --extra-search-path "$extra_search_path" "${direct_mkosi_storage_args[@]}" "${mkosi_env[@]}" "$@" 2>&1 | tee "$log"
++    mkosi --tools-tree "$KATL_TOOLS_TREE" "${direct_mkosi_storage_args[@]}" "${mkosi_env[@]}" "$@" 2>&1 | tee "$log"
+     status=${PIPESTATUS[0]}
+     set -e
+     if [[ "$status" -eq 0 && -n "$installer_package_set" ]]; then
